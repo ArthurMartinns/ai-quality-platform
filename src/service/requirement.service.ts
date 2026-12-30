@@ -3,16 +3,23 @@ import {
   REQUIREMENT_EXAMPLE,
   REQUIREMENT_SYSTEM_PROMPT,
 } from "../prompts/requirement.prompts";
-import { RequirementAnalysis, RequirementAnalysisSchema } from "../schemas/requirement.schema";
+import {
+  RequirementAnalysis,
+  RequirementAnalysisSchema,
+} from "../schemas/requirement.schema";
 
-export async function analyzeRequirement(requirement: string) : Promise<RequirementAnalysis> {
-  const response = await groq.chat.completions.create({
+
+export async function analyzeRequirementStream(
+  requirement: string,
+  onChunk: (content: string) => void
+): Promise<RequirementAnalysis> {
+
+  const stream = await groq.chat.completions.create({
     model,
     messages: [
       {
         role: "system",
-        content: `${REQUIREMENT_SYSTEM_PROMPT}
-Retorne exclusivamente um objeto JSON válido, sem markdown ou texto adicional.`,
+        content: `${REQUIREMENT_SYSTEM_PROMPT} Retorne exclusivamente um objeto JSON válido, sem markdown ou texto adicional.`,
       },
       {
         role: "user",
@@ -32,17 +39,25 @@ Retorne exclusivamente um objeto JSON válido, sem markdown ou texto adicional.`
     },
     temperature: 0.2,
     max_completion_tokens: 1500,
+    stream: true,
   });
 
-  const content = response.choices[0]?.message.content;
+  let fullContent = "";
 
-  if(!content) {
+  for await (const chunk of stream) {
+    const content = chunk.choices[0]?.delta?.content ?? "";
+
+    if (content) {
+      fullContent += content;
+      onChunk(content);
+    }
+  }
+
+  if (!fullContent.trim()) {
     throw new Error("O modelo retornou uma resposta vazia.");
   }
 
-  const parsed = JSON.parse(content);
+  const parsed = JSON.parse(fullContent);
 
-  const analysis = RequirementAnalysisSchema.parse(parsed);
-
-  return analysis;
+  return RequirementAnalysisSchema.parse(parsed);
 }
