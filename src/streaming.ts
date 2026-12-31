@@ -28,4 +28,7 @@ async function main() {
   process.stdout.write("\n");
 }
 
-main().catch(console.error);
+main().catch((error: unknown) => {
+  console.error(error);
+  process.exitCode = 1;
+});

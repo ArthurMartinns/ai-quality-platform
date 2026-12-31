@@ -1,63 +1,131 @@
+
 import { groq, model } from "../config/groq";
-import {
-  REQUIREMENT_EXAMPLE,
-  REQUIREMENT_SYSTEM_PROMPT,
-} from "../prompts/requirement.prompts";
-import {
+import { LLMError } from "../errors/llm.error";
+
+import type {
   RequirementAnalysis,
-  RequirementAnalysisSchema,
 } from "../schemas/requirement.schema";
 
+import {
+  REQUIREMENT_SYSTEM_PROMPT,
+  REQUIREMENT_EXAMPLE,
+} from "../prompts/requirement.prompts";
+import { parseRequirement } from "../utils/parse-requirements";
+
+function buildRequest(requirement: string) {
+  return {
+    model,
+    messages: [
+      {
+        role: "system" as const,
+        content: REQUIREMENT_SYSTEM_PROMPT,
+      },
+      {
+        role: "user" as const,
+        content: REQUIREMENT_EXAMPLE.input,
+      },
+      {
+        role: "assistant" as const,
+        content: REQUIREMENT_EXAMPLE.output,
+      },
+      {
+        role: "user" as const,
+        content: requirement,
+      },
+    ],
+    response_format: {
+      type: "json_object" as const,
+    },
+    temperature: 0.2,
+    max_completion_tokens: 3000,
+  };
+}
+
+export async function analyzeRequirement(
+  requirement: string
+): Promise<RequirementAnalysis> {
+  try {
+    const response = await groq.chat.completions.create(
+      buildRequest(requirement)
+    );
+
+    const choice = response.choices[0];
+
+    if (!choice) {
+      throw new LLMError("EMPTY_RESPONSE", "O modelo não retornou uma resposta.");
+    }
+
+    if (choice.finish_reason !== "stop") {
+      throw new LLMError(
+        "INCOMPLETE_RESPONSE",
+        `Geração interrompida: ${choice?.finish_reason}`
+      );
+    }
+
+    return parseRequirement(choice.message.content);
+
+  } catch (error) {
+    if (error instanceof LLMError) {
+      throw error;
+    }
+
+    throw new LLMError(
+      "PROVIDER_ERROR",
+      "Falha na comunicação com o provedor de IA.",
+      error
+    );
+  }
+}
 
 export async function analyzeRequirementStream(
   requirement: string,
   onChunk: (content: string) => void
 ): Promise<RequirementAnalysis> {
+  try {
+    const stream = await groq.chat.completions.create({
+      ...buildRequest(requirement),
+      stream: true,
+    });
 
-  const stream = await groq.chat.completions.create({
-    model,
-    messages: [
-      {
-        role: "system",
-        content: `${REQUIREMENT_SYSTEM_PROMPT} Retorne exclusivamente um objeto JSON válido, sem markdown ou texto adicional.`,
-      },
-      {
-        role: "user",
-        content: REQUIREMENT_EXAMPLE.input,
-      },
-      {
-        role: "assistant",
-        content: REQUIREMENT_EXAMPLE.output,
-      },
-      {
-        role: "user",
-        content: requirement,
-      },
-    ],
-    response_format: {
-      type: "json_object",
-    },
-    temperature: 0.2,
-    max_completion_tokens: 1500,
-    stream: true,
-  });
+    let fullContent = "";
+    let finishReason: string | null = null;
 
-  let fullContent = "";
+    for await (const chunk of stream) {
+      const choice = chunk.choices[0];
+      const content = choice?.delta?.content ?? "";
 
-  for await (const chunk of stream) {
-    const content = chunk.choices[0]?.delta?.content ?? "";
+      if (content) {
+        fullContent += content;
+        onChunk(content);
+      }
 
-    if (content) {
-      fullContent += content;
-      onChunk(content);
+      if (choice?.finish_reason) {
+        finishReason = choice.finish_reason;
+      }
     }
+
+    if (!fullContent.trim() && finishReason === null) {
+      throw new LLMError("EMPTY_RESPONSE", "O modelo não retornou uma resposta.");
+    }
+
+    if (finishReason !== "stop") {
+      throw new LLMError(
+        "INCOMPLETE_RESPONSE",
+        `Streaming interrompido: ${finishReason}`
+      );
+    }
+
+    return parseRequirement(fullContent);
+
+  } catch (error) {
+    if (error instanceof LLMError) {
+      throw error;
+    }
+
+    throw new LLMError(
+      "PROVIDER_ERROR",
+      "Falha durante o Streaming.",
+      error
+    );
   }
-
-  if (!fullContent.trim()) {
-    throw new Error("O modelo retornou uma resposta vazia.");
-  }
-
-  const parsed = JSON.parse(fullContent);
-
-  return RequirementAnalysisSchema.parse(parsed);
 }

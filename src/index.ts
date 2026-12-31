@@ -1,30 +1,33 @@
-
-import {
-  analyzeRequirementStream,
-} from "./service/requirement.service";
+import { analyzeRequirement } from "./service/requirement.service";
+import { withRetry } from "./utils/retry";
+import { LLMError } from "./errors/llm.error";
 
 async function main() {
   const requirement =
     "O sistema deverá permitir que o cliente solicite o cancelamento de uma compra.";
 
   console.log("Requisito:", requirement);
-  console.log("\nGerando análise:\n");
+  console.log("\nGerando análise...\n");
 
-  const analysis = await analyzeRequirementStream(
-    requirement,
-    (chunk) => {
-      process.stdout.write(chunk);
-    }
+  const analysis = await withRetry(
+    () => analyzeRequirement(requirement),
+    2
   );
 
-  console.log("\n\nAnálise validada com sucesso!");
-
-  console.log("\nResumo:");
-  console.log("Ambiguidades:", analysis.ambiguities.length);
-  console.log("Informações ausentes:", analysis.missingInformation.length);
-  console.log("Inconsistências:", analysis.inconsistencies.length);
-  console.log("Sugestões:", analysis.suggestions.length);
-  console.log("Perguntas:", analysis.validationQuestions.length);
+  console.log(JSON.stringify(analysis, null, 2));
+  console.log("\nAnálise validada com sucesso!");
 }
 
-main().catch(console.error);
+main().catch((error: unknown) => {
+  if (error instanceof LLMError) {
+    console.error(`[${error.code}] ${error.message}`);
+
+    if (error.cause !== undefined) {
+      console.error("Causa original:", error.cause);
+    }
+  } else {
+    console.error("Erro inesperado:", error);
+  }
+
+  process.exitCode = 1;
+});
